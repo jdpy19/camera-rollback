@@ -3,7 +3,9 @@
 !/.gitignore
 !/README.md
 !/LICENSE
+!/mise.toml
 !/pyproject.toml
+!/uv.lock
 !/iphone_backup_photos/
 !/iphone_backup_photos/*.py
 !/tests/

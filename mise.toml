@@ -1,0 +1,35 @@
+[tools]
+python = "3.15.3"
+uv = "0.12.12"
+
+[settings]
+activate_aggressive = true
+python.uv_venv_auto = "create|source"
+
+[tasks.setup]
+description = "Install Camera Rollback, encrypted backup support and development tools"
+run = 'uv sync --locked --extra encrypted --python "{{ tools.python.path }}"'
+
+[tasks.photos]
+description = "Run the offline CLI (scan, export or verify)"
+raw = true
+quiet = true
+run = "python -m iphone_backup_photos"
+
+[tasks.test]
+description = "Run the synthetic backup tests"
+depends = ["setup"]
+run = "python -m unittest discover -s tests -v"
+
+[tasks.lint]
+description = "Check code and formatting"
+depends = ["setup"]
+run = [
+  "ruff check iphone_backup_photos tests tools",
+  "ruff format --check iphone_backup_photos tests tools",
+]
+
+[tasks.build]
+description = "Build the portable application and Python wheel"
+depends = ["setup"]
+run = ["python tools/build.py", "uv build --wheel"]
