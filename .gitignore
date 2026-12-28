@@ -1,0 +1,12 @@
+# Keep private backup files and exports out of this repository by default.
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/pyproject.toml
+!/iphone_backup_photos/
+!/iphone_backup_photos/*.py
+!/tests/
+!/tests/*.py
+!/tools/
+!/tools/*.py
