@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .backup import MANIFESTS, Asset, Backup, regular, safe_parts
+from .inventory import Selection, collect
 
 REPORT = "export.jsonl"
 
@@ -49,7 +50,7 @@ def copy_asset(backup: Backup, asset: Asset, dest: Path) -> tuple[int, str]:
         raise
 
 
-def export(backup: Backup, dest: Path, include_cloud: bool) -> int:
+def export(backup: Backup, dest: Path, selection: Selection) -> int:
     if dest.is_symlink() or dest.exists():
         raise ValueError("Choose a new destination folder. Existing folders are never reused.")
     dest = dest.resolve()
@@ -57,15 +58,28 @@ def export(backup: Backup, dest: Path, include_cloud: bool) -> int:
         (parent / name).is_file() for parent in dest.parents for name in MANIFESTS
     ):
         raise ValueError("Choose a destination outside all backup folders.")
-    items = backup.assets(include_cloud)
+    inventory = collect(backup, selection, "export")
+    items = inventory.items
+    unreadable = inventory.excluded["unreadable"]
+    if unreadable:
+        print(
+            f"Could not read {unreadable} file headers. Selection is incomplete.", file=sys.stderr
+        )
     if not items:
-        raise ValueError("No matching files. Check iCloud Photos and the original Mac library.")
+        raise ValueError(
+            "No matching files. Run diagnose to see excluded media and catalog counts."
+        )
     dest.mkdir(mode=0o700, parents=True)
     failed = total = 0
     with (dest / REPORT).open("x", encoding="utf-8") as report:
-        print(json.dumps({"version": 1, "expected": len(items)}), file=report)
+        header = {"version": 1, "expected": len(items)}
+        if unreadable:
+            header["unreadable_headers"] = unreadable
+        print(json.dumps(header), file=report)
         for index, asset in enumerate(items, start=1):
             row = {"path": asset.output, "file_id": asset.file_id, "kind": asset.kind}
+            if asset.detected_extension:
+                row["detected_extension"] = asset.detected_extension
             try:
                 size, sha = copy_asset(backup, asset, dest)
             except (OSError, ValueError) as exc:
@@ -80,7 +94,7 @@ def export(backup: Backup, dest: Path, include_cloud: bool) -> int:
                 print(f"Processed {index}/{len(items)} files", file=sys.stderr)
     print(f"Exported {len(items) - failed}/{len(items)} files ({total:,} bytes). Failed: {failed}.")
     print(f"Report: {dest / REPORT}")
-    return 1 if failed else 0
+    return 1 if failed or unreadable else 0
 
 
 def verify(dest: Path) -> int:
@@ -115,5 +129,7 @@ def verify(dest: Path) -> int:
             seen.add(relative)
     if len(seen) != expected:
         raise ValueError(f"Incomplete report: expected {expected} files, found {len(seen)}.")
+    if header.get("unreadable_headers"):
+        raise ValueError("Incomplete selection. Some file headers could not be read during export.")
     print(f"Verified {len(seen)} files against the export report.")
     return 0
