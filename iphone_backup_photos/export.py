@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from .backup import MANIFESTS, Asset, Backup, regular, safe_parts
@@ -50,14 +51,19 @@ def copy_asset(backup: Backup, asset: Asset, dest: Path) -> tuple[int, str]:
         raise
 
 
-def export(backup: Backup, dest: Path, selection: Selection) -> int:
+def new_destination(dest: Path, source: Path) -> Path:
     if dest.is_symlink() or dest.exists():
         raise ValueError("Choose a new destination folder. Existing folders are never reused.")
     dest = dest.resolve()
-    if dest.is_relative_to(backup.root) or any(
-        (parent / name).is_file() for parent in dest.parents for name in MANIFESTS
+    if dest.is_relative_to(source) or any(
+        (parent / name).is_file() for parent in dest.parents for name in (*MANIFESTS, REPORT)
     ):
-        raise ValueError("Choose a destination outside all backup folders.")
+        raise ValueError("Choose a destination outside backup and export folders.")
+    return dest
+
+
+def export(backup: Backup, dest: Path, selection: Selection) -> int:
+    dest = new_destination(dest, backup.root)
     inventory = collect(backup, selection, "export")
     items = inventory.items
     unreadable = inventory.excluded["unreadable"]
@@ -97,8 +103,8 @@ def export(backup: Backup, dest: Path, selection: Selection) -> int:
     return 1 if failed or unreadable else 0
 
 
-def verify(dest: Path) -> int:
-    dest = dest.resolve(strict=True)
+def report_entries(dest: Path) -> Iterator[dict]:
+    """Read the entire iterator to check report completeness."""
     report = dest / REPORT
     if not regular(report):
         raise ValueError(f"Missing {REPORT}. Select the export directory.")
@@ -119,17 +125,32 @@ def verify(dest: Path) -> int:
                 raise ValueError(f"Export recorded a failed file: {relative!r}")
             if relative in seen:
                 raise ValueError(f"Duplicate report entry: {relative!r}")
-            path = dest
-            for part in safe_parts(relative):
-                path /= part
-                if path.is_symlink():
-                    raise ValueError(f"Unexpected link: {relative!r}")
-            if not regular(path) or hash_file(path) != (row.get("bytes"), row.get("sha256")):
-                raise ValueError(f"Missing or changed file: {relative!r}")
+            safe_parts(relative)
             seen.add(relative)
+            yield row
     if len(seen) != expected:
         raise ValueError(f"Incomplete report: expected {expected} files, found {len(seen)}.")
     if header.get("unreadable_headers"):
         raise ValueError("Incomplete selection. Some file headers could not be read during export.")
-    print(f"Verified {len(seen)} files against the export report.")
+
+
+def check_entry(root: Path, row: dict, output=None) -> None:
+    """Verify one file while optionally streaming it into a new copy."""
+    relative = row["path"]
+    path = root
+    for part in safe_parts(relative):
+        path /= part
+        if path.is_symlink():
+            raise ValueError(f"Unexpected link: {relative!r}")
+    if not regular(path) or hash_file(path, output) != (row.get("bytes"), row.get("sha256")):
+        raise ValueError(f"Missing or changed file: {relative!r}")
+
+
+def verify(dest: Path) -> int:
+    dest = dest.resolve(strict=True)
+    count = 0
+    for row in report_entries(dest):
+        check_entry(dest, row)
+        count += 1
+    print(f"Verified {count} files against the export report.")
     return 0

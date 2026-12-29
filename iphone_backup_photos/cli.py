@@ -9,6 +9,7 @@ from pathlib import Path
 from .backup import MANIFESTS, Backup, BackupStateError, read_plist
 from .catalog import inspect_catalog
 from .export import export, verify
+from .flatten import flatten
 from .inventory import GROUPS, Inventory, Selection, collect
 
 DEFAULT_ROOT = Path.home() / "Library/Application Support/MobileSync/Backup"
@@ -223,12 +224,19 @@ def main(argv=None) -> int:
             action="store_true",
             help="read headers of files with missing or unknown extensions in unencrypted backups",
         )
+    flat = commands.add_parser(
+        "flatten", help="copy an export's photos and videos into one new folder"
+    )
+    flat.add_argument("source", type=Path, help="existing export containing export.jsonl")
+    flat.add_argument("destination", type=Path, help="new folder outside the original export")
     check = commands.add_parser(
         "verify", help="check a completed export against its SHA-256 report"
     )
     check.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "flatten":
+            return flatten(args.source.expanduser(), args.destination.expanduser())
         if args.command == "verify":
             return verify(args.destination.expanduser())
         groups = {"camera"} | {g for g in OPTIONAL if getattr(args, f"include_{g}", False)}

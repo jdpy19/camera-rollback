@@ -49,6 +49,20 @@ For unencrypted backups you can also use Python 3.10 or newer with only the stan
 
    Open some early and late photos at full size, confirm dates and play a few videos. Keep matching Live Photo images and movies together when importing to a photo library. Keep the original backup until you have tested independent copies.
 
+4. **Optional — copy photos and videos into one folder.** Use the export folder from step 2 as the source. Choose a new destination outside the backup and export folders. Allow space for a second copy of the media.
+
+   ```sh
+   flat="$HOME/Pictures/Recovered-iPhone-2019-Flat"
+   mise run photos -- flatten "$destination" "$flat"
+   mise run photos -- verify "$flat"
+   ```
+
+   `flatten` reads the existing `export.jsonl` and checks file sizes and SHA-256 hashes as it copies. You can use a previous complete export without the phone, original backup or password. The original export stays intact. AAE edit sidecars and files absent from the report stay out of the flat folder.
+
+   When two folders contain `IMG_0012.HEIC` and `IMG_0012.MOV`, the first pair keeps its names. The next pair becomes `IMG_0012-2.HEIC` and `IMG_0012-2.MOV`. The tool skips numbers already in use. Pairing uses matching names within each source folder. Identical files are kept as separate copies.
+
+   The flat folder also contains its own `export.jsonl`. Each row maps the new `path` to the original `source_path`. Treat both reports as private. If verification of the source fails, correct the original export before retrying.
+
 ## Diagnose a backup with zero photos
 
 Run the first command for all backups in the default folder. The second example checks one backup. Add `--unlock` for encrypted backups.
