@@ -13,22 +13,23 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 from . import mbdb
+from .media import DOMAINS, IMAGES, VIDEOS, classify, kind_for_path
 
-DOMAINS = {"CameraRollDomain", "MediaDomain"}
-IMAGES = {
-    ".jpg",
-    ".jpeg",
-    ".heic",
-    ".heif",
-    ".png",
-    ".gif",
-    ".tif",
-    ".tiff",
-    ".dng",
-    ".webp",
-    ".avif",
-}
-VIDEOS = {".mov", ".mp4", ".m4v", ".3gp", ".3g2"}
+__all__ = [
+    "DOMAINS",
+    "IMAGES",
+    "MANIFESTS",
+    "VIDEOS",
+    "Asset",
+    "Backup",
+    "BackupStateError",
+    "Record",
+    "media_type",
+    "read_plist",
+    "regular",
+    "safe_parts",
+]
+
 MANIFESTS = ("Manifest.db", "Manifest.mbdb")
 
 
@@ -64,21 +65,10 @@ def read_plist(path: Path) -> dict:
 
 
 def media_type(relative: str, include_cloud: bool) -> str | None:
-    low = relative.lower()
-    if not (
-        low.startswith(("media/dcim/", "media/photodata/mutations/dcim/"))
-        or (include_cloud and low.startswith("media/photodata/cplassets/"))
-    ):
-        return None
-    if set(low.split("/")) & {".thumbnails", "thumbnails", ".thumbs", ".trash"}:
-        return None
-    ext = Path(low).suffix
-    if ext in IMAGES:
-        return "photo"
-    if ext in VIDEOS:
-        return "video"
-    if ext == ".aae":
-        return "sidecar"
+    """Compatibility helper for callers checking camera roll paths."""
+    group = classify("CameraRollDomain", relative)
+    if group == "camera" or (include_cloud and group == "cloud"):
+        return kind_for_path(relative)
     return None
 
 
@@ -89,17 +79,18 @@ class Asset:
     relative: str
     kind: str
     expected_size: int | None
+    detected_extension: str = ""
 
     @property
     def output(self) -> str:
-        return f"{self.domain}/{self.relative}"
+        return f"{self.domain}/{self.relative}{self.detected_extension}"
 
 
 def unlock(root: Path):
     try:
         from iphone_backup_decrypt import EncryptedBackup
     except ImportError:
-        raise ValueError(
+        raise BackupStateError(
             "Encrypted backup. Install the optional 'encrypted' dependency (see README)."
         ) from None
     if os.path.expandvars(str(root)) != str(root):
@@ -110,9 +101,9 @@ def unlock(root: Path):
         try:
             password = getpass.getpass("Original iPhone backup password: ")
         except (EOFError, getpass.GetPassWarning):
-            raise ValueError("Use an interactive terminal for the password prompt.") from None
+            raise BackupStateError("Use an interactive terminal for the password prompt.") from None
     if not password:
-        raise ValueError("A backup password is required.")
+        raise BackupStateError("A backup password is required.")
     return EncryptedBackup(backup_directory=str(root), passphrase=password)
 
 
@@ -127,20 +118,41 @@ def recorded_size(data: bytes | None) -> int | None:
     return size if type(size) is int and size >= 0 else None
 
 
-def sqlite_rows(cursor):
-    # Some backup tools omit the optional file metadata column.
+@dataclass(frozen=True)
+class Record:
+    file_id: str
+    domain: str
+    relative: str
+    metadata: bytes | int | None
+    is_file: bool = True
+
+    def asset(self, kind: str) -> Asset:
+        if not isinstance(self.file_id, str) or not re.fullmatch("[a-fA-F0-9]{40}", self.file_id):
+            raise ValueError("Invalid file ID in backup manifest.")
+        safe_parts(self.domain)
+        safe_parts(self.relative)
+        size = self.metadata if type(self.metadata) is int else recorded_size(self.metadata)
+        return Asset(self.file_id, self.domain, self.relative, kind, size)
+
+
+def sqlite_rows(cursor, domains: set[str], full: bool):
+    # Keep the normal scan narrow. For diagnostics, count every row but avoid
+    # loading the archived metadata of unrelated apps into Python.
     columns = {col[1].lower() for col in cursor.execute("PRAGMA table_info(Files)")}
+    placeholders = ", ".join("?" for _ in domains)
+    eligible = f"flags = 1 AND domain COLLATE NOCASE IN ({placeholders})"
     metadata = "file" if "file" in columns else "NULL"
-    query = f"""
-        SELECT fileID, domain, relativePath, {metadata}
-        FROM Files WHERE flags = 1 AND domain COLLATE NOCASE IN (?, ?)
-    """
-    for file_id, domain, relative, data in cursor.execute(query, tuple(DOMAINS)):
-        if not isinstance(relative, str):
-            raise TypeError("Invalid relative path in backup manifest.")
-        if domain not in DOMAINS:
-            raise ValueError(f"Unexpected camera roll domain: {domain!r}")
-        yield file_id, domain, relative, data
+    if full:
+        query = f"""SELECT fileID, domain, relativePath,
+                    CASE WHEN {eligible} THEN {metadata} END, flags = 1 FROM Files"""
+    else:
+        query = f"SELECT fileID, domain, relativePath, {metadata}, 1 FROM Files WHERE {eligible}"
+    for row in cursor.execute(query, tuple(domains)):
+        yield Record(*row)
+
+
+class BackupStateError(ValueError):
+    """A backup state that can be reported without personal information."""
 
 
 class Backup:
@@ -154,47 +166,44 @@ class Backup:
         self.encrypted = bool(read_plist(self.root / "Manifest.plist").get("IsEncrypted"))
         self.reader = None
 
-    def _rows(self):
+    @property
+    def snapshot(self) -> str:
+        state = read_plist(self.root / "Status.plist").get("SnapshotState")
+        if state is None:
+            return "unknown"
+        return "finished" if state == "finished" else "incomplete"
+
+    def check_ready(self):
+        if self.snapshot == "incomplete":
+            raise BackupStateError("Incomplete snapshot. Use a completed, idle backup.")
         if self.manifest == "Manifest.mbdb":
             if self.encrypted:
-                raise ValueError("Encrypted legacy MBDB backups are unsupported.")
-            yield from mbdb.entries(self.root / self.manifest)
+                raise BackupStateError("Encrypted legacy MBDB backups are unsupported.")
             return
         for suffix in ("-wal", "-journal"):
             journal = self.root / (self.manifest + suffix)
             if regular(journal) and journal.stat().st_size:
-                raise ValueError("Backup has a database journal. Use a completed, idle backup.")
+                raise BackupStateError(
+                    "Backup has a database journal. Use a completed, idle backup."
+                )
+
+    def records(self, domains: set[str], *, full: bool = False):
+        self.check_ready()
+        if self.manifest == "Manifest.mbdb":
+            for row in mbdb.entries(self.root / self.manifest):
+                yield Record(*row)
+            return
         if self.encrypted:
             self.reader = unlock(self.root)
             with self.reader.manifest_db_cursor() as cur:
                 cur.execute("PRAGMA trusted_schema = OFF")
                 cur.execute("PRAGMA query_only = ON")
-                yield from sqlite_rows(cur)
+                yield from sqlite_rows(cur, domains, full)
         else:
             uri = (self.root / self.manifest).as_uri() + "?mode=ro&immutable=1"
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 db.execute("PRAGMA trusted_schema = OFF")
-                yield from sqlite_rows(db.cursor())
-
-    def assets(self, include_cloud: bool) -> list[Asset]:
-        items = []
-        seen = set()
-        for file_id, domain, relative, metadata in self._rows():
-            if domain not in DOMAINS:
-                continue
-            kind = media_type(relative, include_cloud)
-            if not kind:
-                continue
-            if not isinstance(file_id, str) or not re.fullmatch("[a-fA-F0-9]{40}", file_id):
-                raise ValueError(f"Invalid manifest entry for {relative!r}")
-            safe_parts(relative)
-            key = domain, relative
-            if key in seen:
-                raise ValueError(f"Ambiguous duplicate manifest record: {relative!r}")
-            seen.add(key)
-            size = metadata if self.manifest == "Manifest.mbdb" else recorded_size(metadata)
-            items.append(Asset(file_id, domain, relative, kind, size))
-        return sorted(items, key=lambda asset: asset.output)
+                yield from sqlite_rows(db.cursor(), domains, full)
 
     def source(self, asset: Asset) -> Path:
         shard = self.root / asset.file_id[:2]

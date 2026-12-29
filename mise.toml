@@ -11,7 +11,7 @@ description = "Install Camera Rollback, encrypted backup support and development
 run = 'uv sync --locked --extra encrypted --python "{{ tools.python.path }}"'
 
 [tasks.photos]
-description = "Run the offline CLI (scan, export or verify)"
+description = "Run the offline CLI (scan, diagnose, export or verify)"
 raw = true
 quiet = true
 run = "python -m iphone_backup_photos"

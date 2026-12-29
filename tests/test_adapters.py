@@ -77,5 +77,11 @@ class AdapterTests(unittest.TestCase):
                 backup_directory=str(self.source.resolve()), passphrase="synthetic-password"
             )
             self.assertEqual(self.out.read_bytes(), b"original")
+            instance.manifest_db_cursor.return_value.__enter__.return_value = db.cursor()
+            self.assertEqual(
+                self.run_cli("diagnose", "--unlock", self.source), 0, self.log.getvalue()
+            )
+            self.assertRegex(self.log.getvalue(), r"Camera roll\s+1/1")
+            instance.extract_file.assert_called_once()
             self.assertNotIn("synthetic-password", self.log.getvalue())
             self.assertNotIn("synthetic-password", (self.dest / "export.jsonl").read_text())
